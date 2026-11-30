@@ -36,13 +36,19 @@ serve(async (req) => {
       return new Response('Youth not found', { status: 400 });
     }
 
-    // Idempotency guard — handles double-calls cleanly
-    if (youth.status !== 'grant_pending') {
+    // Idempotency guard — handles double-calls cleanly.
+    // grant_expired is deliberately allowed through: a signature arriving
+    // after the deadline is a kid finishing their paperwork late — restore
+    // them to review instead of silently swallowing the signal.
+    if (youth.status !== 'grant_pending' && youth.status !== 'grant_expired') {
       console.log(`[process-grant-signed] skipping — youth ${youth_id} is ${youth.status}`);
       return new Response(JSON.stringify({ success: true }), {
         headers: { 'Content-Type': 'application/json' },
         status: 200,
       });
+    }
+    if (youth.status === 'grant_expired') {
+      console.log(`[process-grant-signed] late signature — restoring ${youth_id} from grant_expired to grant_review`);
     }
 
     // Load grant_requests row
@@ -58,11 +64,11 @@ serve(async (req) => {
       throw new Error(`No grant_requests row found for youth ${youth.id}`);
     }
 
-    // advance_status: grant_pending -> grant_review
+    // advance_status: grant_pending (or grant_expired, late signature) -> grant_review
     const { error: updateError } = await supabase.rpc('advance_status', {
       record_id: youth.id,
       table_name: 'youth',
-      expected_current_status: 'grant_pending',
+      expected_current_status: youth.status,
       next_status: 'grant_review',
       additional_fields: {},
     });
